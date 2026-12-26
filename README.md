@@ -146,3 +146,7 @@ To prevent kernel panics (such as `SYSTEM_XO_VIOLATION` on 14.x firmwares) and H
 
 * **Exploit & Loaders:** [Edigax/ps5-14xx-host](https://github.com) • [ps5-payload-dev/elfldr](https://github.com) • [shahrilnet/ps5-payload-manager](https://github.com)
 * **Autoload & Core:** [drakmor/nanoDNS](https://github.com) • [ps5-payload-dev/offact](https://github.com) • [drakmor/shadowMountPlus](https://github.com) • [ReSo72/nexHEN](https://github.com) • [ItsJokerZz/nexHEN](https://github.com)
+• Transfer & Dump: phantomptr/ps5upload • ps5-payload-dev/ftpsrv • ps5-payload-dev/zftpd • EchoStretch/ps5-app-dumper • quer3q/ps5-dump-forge
+• Debug, Saves & System: Pharaoh2k/ps5debug-NG • n0llptr/Save-Garage-JB-PS5 • astrelsky/ps5-fan-control • ps5-payload-dev/klog • ps5-payload-dev/shsrv
+• Homebrew Apps & Media: DrYenyen/BlackBox-PS5 • astrelsky/ps5-download-manager • Yahballon/JB_STORE • mihawk-99/PS5_Mariachii • ps5-payload-dev/RetroArch • sainsaji/EVO-PLAYER-PS5 • 02dnot/Jelly5 • ramalhoboss/BrowserPS5 • kvaps/ProsperoWeb • ps5xploit/WBrowser
+
