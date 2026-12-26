@@ -4,6 +4,8 @@ import urllib.request
 import json
 import threading
 import webbrowser
+import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -12,6 +14,38 @@ from tkinter import ttk, filedialog, messagebox
 # ==========================================
 PS5_IP_PADRAO = "192.168.1.100"
 URL_MEU_REPOS_JSON = "https://raw." + "githubusercontent.com/JuanMendonca-gL1tch3/ps5-14xx-payloads-hub/refs/heads/main/repos.json"
+
+PASTA = os.path.dirname(os.path.abspath(__file__))
+ARQ_CONFIG = os.path.join(PASTA, "config.json")
+ARQ_REPOS = os.path.join(PASTA, "repos.json")
+PASTA_PAYLOADS = os.path.join(PASTA, "payloads")
+
+
+def ler_json(caminho, padrao):
+    try:
+        with open(caminho, encoding="utf-8-sig") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return padrao
+
+
+def salvar_json(caminho, dados):
+    try:
+        with open(caminho, "w", encoding="utf-8") as f:
+            json.dump(dados, f, ensure_ascii=False, indent=2)
+    except OSError:
+        pass  # pasta somente leitura: segue sem salvar
+
+
+def github_api(caminho):
+    headers = {"User-Agent": "PS5-Manager-UI", "Accept": "application/vnd.github+json"}
+    token = os.environ.get("GITHUB_TOKEN")  # opcional: aumenta o limite da API
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request("https://api.github.com/repos/" + caminho, headers=headers)
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return json.load(resp)
+
 
 PORTAS_SETUP = [
     (8084, "PS5 Payload Manager (PLDMGR)", "http://{ip}:8084"),
@@ -88,6 +122,7 @@ class RoundedCard(tk.Canvas):
         self.border_color = border_color
         self.radius = radius
         self.inner = tk.Frame(self, bg=bg_color)
+        self.janela = self.create_window(14, 12, window=self.inner, anchor="nw")
         self.bind("<Configure>", self._redesenhar)
 
     def _redesenhar(self, event):
@@ -96,7 +131,7 @@ class RoundedCard(tk.Canvas):
         desenhar_retangulo_arredondado(
             self, 2, 2, w - 2, h - 2, raio=self.radius, fill=self.bg_color, outline=self.border_color, width=1, tags="bg_shape"
         )
-        self.create_window(14, 12, window=self.inner, anchor="nw", width=w - 28, height=h - 24)
+        self.itemconfig(self.janela, width=w - 28, height=h - 24)
 
 
 class PS5ManagerUI:
@@ -107,12 +142,12 @@ class PS5ManagerUI:
         self.root.minsize(860, 580)
         self.root.configure(bg=BG_MAIN)
 
-        self.ip_var = tk.StringVar(value=PS5_IP_PADRAO)
+        self.ip_var = tk.StringVar(value=ler_json(ARQ_CONFIG, {}).get("ip", PS5_IP_PADRAO))
         self.arquivo_var = tk.StringVar(value="")
         self.status_bar_var = tk.StringVar(value="Ready • Set your PS5 IP above.")
         self.port_badges = {}
         self.nav_buttons = {}
-        self.repos_carregados = list(REPOS_PADRAO)
+        self.repos_carregados = ler_json(ARQ_REPOS, REPOS_PADRAO)
 
         self._configurar_estilos()
         self._construir_layout()
@@ -266,6 +301,7 @@ class PS5ManagerUI:
         bar.pack(fill="x", pady=(0, 12))
         PillButton(bar, "Sync repos.json", self._sincronizar_repos_async, width=155, height=34, bg_color=BG_CARD_HOVER).pack(side="left", padx=(0, 10))
         PillButton(bar, "Check GitHub Releases", self._checar_releases_async, width=185, height=34).pack(side="left")
+        PillButton(bar, "Download Latest", self._baixar_selecionado_async, width=150, height=34).pack(side="left", padx=(10, 0))
         tk.Label(bar, text="Double-click row to open Releases", font=("Segoe UI", 8), bg=BG_MAIN, fg=TEXT_MUTED).pack(side="right")
 
         table_card = RoundedCard(self.pages["repos"], width=640, height=430)
@@ -294,16 +330,21 @@ class PS5ManagerUI:
     def atualizar_portas_async(self):
         ip = self.ip_var.get().strip()
         self._set_status(f"Scanning {ip}...")
+        salvar_json(ARQ_CONFIG, {"ip": ip})
+
+        def testar(item):
+            porta = item[0]
+            try:
+                with socket.create_connection((ip, porta), timeout=0.8):
+                    online = True
+            except OSError:
+                online = False
+            self.root.after(0, self._atualizar_badge, porta, online)
+            return online
 
         def worker():
-            ativos = 0
-            for porta, _, _ in PORTAS_SETUP:
-                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                    s.settimeout(0.5)
-                    online = s.connect_ex((ip, porta)) == 0
-                if online:
-                    ativos += 1
-                self.root.after(0, lambda p=porta, ok=online: self._atualizar_badge(p, ok))
+            with ThreadPoolExecutor(len(PORTAS_SETUP)) as pool:
+                ativos = sum(pool.map(testar, PORTAS_SETUP))
             self._set_status(f"Done: {ativos}/{len(PORTAS_SETUP)} ports active on {ip}.")
 
         threading.Thread(target=worker, daemon=True).start()
@@ -346,9 +387,10 @@ class PS5ManagerUI:
                     s.sendall(dados)
                 self._set_status("Payload sent successfully!")
                 self.root.after(0, lambda: messagebox.showinfo("Success", "Payload injected into PS5!"))
-            except Exception as e:
-                self._set_status(f"Send failed: {e}")
-                self.root.after(0, lambda: messagebox.showerror("Connection Error", f"Port 9021 unreachable:\n{e}"))
+            except OSError as e:
+                erro = str(e)  # "e" deixa de existir ao sair do except
+                self._set_status(f"Send failed: {erro}")
+                self.root.after(0, lambda: messagebox.showerror("Connection Error", f"Could not send to port 9021:\n{erro}"))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -374,6 +416,7 @@ class PS5ManagerUI:
                 with urllib.request.urlopen(req, timeout=6) as resp:
                     nova_lista = json.loads(resp.read().decode("utf-8"))
                 self.repos_carregados = nova_lista
+                salvar_json(ARQ_REPOS, nova_lista)
                 self.root.after(0, lambda: self._preencher_tabela_repos(nova_lista))
                 self._set_status(f"Synced: {len(nova_lista)} repositories.")
             except Exception as e:
@@ -382,44 +425,78 @@ class PS5ManagerUI:
         threading.Thread(target=worker, daemon=True).start()
 
     def _checar_releases_async(self):
-        self._set_status("Checking GitHub API...")
+        self._set_status("Checking GitHub releases...")
+        linhas = [(i, self.tree.set(i, "repo")) for i in self.tree.get_children()]
+
+        def checar(linha):
+            iid, repo = linha
+            ok = False
+            try:
+                dados = github_api(repo + "/releases?per_page=1")
+                ok = True
+                if dados:
+                    tag = dados[0]["tag_name"] + (" (Pre)" if dados[0].get("prerelease") else "")
+                    data = (dados[0].get("published_at") or "")[:10]
+                else:
+                    tag, data = "No release", "—"
+            except urllib.error.HTTPError as e:
+                tag = {403: "Rate limit", 429: "Rate limit", 404: "Not found"}.get(e.code, f"HTTP {e.code}")
+                data = "—"
+            except (OSError, ValueError):
+                tag, data = "Network error", "—"
+            self.root.after(0, self._atualizar_linha, iid, tag, data)
+            return ok
 
         def worker():
-            headers = {"User-Agent": "PS5-Manager-UI", "Accept": "application/vnd.github.v3+json"}
-            for item_id in self.tree.get_children():
-                valores = list(self.tree.item(item_id, "values"))
-                repo = valores[2]
-                url_api = "https://" + "https://github.com" + repo + "/releases"
-                req = urllib.request.Request(url_api, headers=headers)
-                try:
-                    with urllib.request.urlopen(req, timeout=5) as resp:
-                        dados = json.loads(resp.read().decode("utf-8"))
-                        if dados:
-                            tag = dados[0].get("tag_name", "N/A")
-                            if dados[0].get("prerelease"):
-                                tag += " (Pre)"
-                            data = dados[0].get("published_at", "")[:10]
-                        else:
-                            tag = "No release"
-                            data = "—"
-                except Exception:
-                    tag = "API Rate Limit"
-                    data = "—"
+            with ThreadPoolExecutor(6) as pool:
+                total = sum(pool.map(checar, linhas))
+            self._set_status(f"Releases checked: {total}/{len(linhas)} OK.")
 
-                valores[3] = tag
-                valores[4] = data
-                self.root.after(0, lambda iid=item_id, v=valores: self.tree.item(iid, values=v))
+        threading.Thread(target=worker, daemon=True).start()
 
-            self._set_status("Releases updated!")
+    def _atualizar_linha(self, iid, tag, data):
+        if self.tree.exists(iid):  # a lista pode ter sido sincronizada no meio
+            self.tree.set(iid, "versao", tag)
+            self.tree.set(iid, "data", data)
+
+    def _baixar_selecionado_async(self):
+        selecionado = self.tree.selection()
+        if not selecionado:
+            self._set_status("Select a tool in the table first.")
+            return
+        repo = self.tree.set(selecionado[0], "repo")
+        self._set_status(f"Downloading from {repo}...")
+
+        def worker():
+            try:
+                releases = github_api(repo + "/releases?per_page=1")
+                assets = releases[0]["assets"] if releases else []
+                escolhido = next((a for ext in (".elf", ".bin", ".zip") for a in assets
+                                  if a["name"].lower().endswith(ext)), None)
+                if not escolhido:
+                    self._set_status("No .elf/.bin/.zip in the latest release. Double-click to check.")
+                    return
+                pasta = os.path.join(PASTA_PAYLOADS, repo.replace("/", "_"), releases[0]["tag_name"].replace("/", "_"))
+                os.makedirs(pasta, exist_ok=True)
+                destino = os.path.join(pasta, os.path.basename(escolhido["name"]))
+                req = urllib.request.Request(escolhido["browser_download_url"], headers={"User-Agent": "PS5-Manager-UI"})
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    conteudo = resp.read()
+                with open(destino, "wb") as f:
+                    f.write(conteudo)
+                if not destino.lower().endswith(".zip"):
+                    self.root.after(0, self.arquivo_var.set, destino)
+                self._set_status(f"Saved: {os.path.relpath(destino, PASTA)}")
+            except (OSError, ValueError, KeyError) as e:
+                self._set_status(f"Download failed: {e}")
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _abrir_repo_selecionado(self, event):
         selecionado = self.tree.selection()
         if selecionado:
-            valores = self.tree.item(selecionado[0], "values")
-            repo = valores[2]
-            webbrowser.open("https://" + "https://github.com" + repo + "/releases")
+            repo = self.tree.set(selecionado[0], "repo")
+            webbrowser.open(f"https://github.com/{repo}/releases")
 
 
 if __name__ == "__main__":
